@@ -75,6 +75,52 @@ from helpers.gold import GoldQuestion
 from helpers.records import RunRecord
 
 
+def _normalize(text: str) -> str:
+    """Bez wielkości liter, każdy ciąg białych znaków jako jedna spacja."""
+    return re.sub(r"\s+", " ", text).casefold().strip()
+
+
+def _variant_pattern(variant: str) -> str:
+    """Wariant jako cała fraza: nie wewnątrz słowa ani liczby (19%, 1,9%, 1 500 000)."""
+    v = _normalize(variant)
+    before = r"(?<!\w)(?<!\d[.,])" + (r"(?<!\d )" if v[:1].isdigit() else "")
+    after = r"(?!\w)(?![.,]\d)" + (r"(?! \d)" if v[-1:].isdigit() else "")
+    return before + re.escape(v) + after
+
+
+def _fact_found(variants: list[str], text: str) -> bool:
+    return any(re.search(_variant_pattern(v), text) for v in variants)
+
+
+def _coverage(facts: list[list[str]], text: str) -> float | None:
+    """Udział faktów (każdy to lista akceptowanych wariantów) obecnych w tekście; None bez faktów."""
+    if not facts:
+        return None
+    text = _normalize(text)
+    return sum(_fact_found(variants, text) for variants in facts) / len(facts)
+
+
 def score_record(record: RunRecord, gold: GoldQuestion) -> dict:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: score_record")
+    context_text = "\n".join(item.text for item in record.context)
+    evidence = _coverage(gold.evidence_facts, context_text) if gold.answerable else None
+    score = {"outcome": "error", "evidence_phrase_coverage": evidence, "answer_coverage": None,
+             "citations_present": None, "citations_valid": None, "cites_relevant": None, "refusal": None}
+    output = record.output
+    if record.error or output is None:
+        return score  # błąd: żadnych punktów za odpowiedź, odwołania ani odmowę
+
+    refused = not output.answerable
+    score["outcome"] = "refused" if refused else "answered"
+    if not refused:
+        context_docs = {item.doc_id for item in record.context}
+        cited = output.citations
+        score.update(answer_coverage=_coverage(gold.key_facts, output.answer),
+                     citations_present=bool(cited),
+                     citations_valid=bool(cited) and all(c in context_docs for c in cited),
+                     cites_relevant=any(c in gold.relevant_docs for c in cited))
+
+    if not gold.answerable:
+        score["refusal"] = "correct" if refused else "missed"
+    elif refused:
+        score["refusal"] = "phrases_missing" if (evidence or 0) < 1 else "phrases_present"
+    return score
