@@ -45,5 +45,19 @@ from helpers.config import Config
 
 
 def build_contextual_chunks(documents: list[Document], config: Config) -> list[Document]:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_contextual_chunks")
+    by_heading = MarkdownHeaderTextSplitter([("#", "h1"), ("##", "h2")], strip_headers=False)
+    by_size = RecursiveCharacterTextSplitter(
+        chunk_size=config.get("chunking.chunk_size"),
+        chunk_overlap=config.get("chunking.chunk_overlap"),
+        separators=config.get("chunking.separators"),
+    )
+
+    chunks = []
+    for doc in documents:
+        sections = by_heading.split_text(doc.page_content)
+        for i, piece in enumerate(by_size.split_documents(sections)):  # numeracja od 0 w każdym dokumencie
+            section = piece.metadata.get("h2", "")
+            header = f"{doc.metadata['title']} > {section}" if section else doc.metadata["title"]
+            metadata = {**doc.metadata, "section": section, "chunk_id": f"{doc.metadata['doc_id']}#ctx{i:03d}"}
+            chunks.append(Document(page_content=f"{header}\n\n{piece.page_content}", metadata=metadata))
+    return chunks
