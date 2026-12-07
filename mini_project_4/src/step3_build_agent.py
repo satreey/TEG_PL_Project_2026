@@ -58,10 +58,64 @@ from mini_project_4.src import step2_compute_and_search as compute_tools
 
 
 def build_tools(deps: AgentDeps) -> list[BaseTool]:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_tools")
+    """Sześć narzędzi tylko do odczytu. deps (data, store, config) są domknięte w funkcjach,
+    więc model widzi wyłącznie nazwę, docstring i argumenty każdego narzędzia."""
+    top_k = deps.config.get("retrieval.top_k")
+
+    @tool
+    def search_documents(question: str) -> dict:
+        """Przeszukuje dokumenty Kovalo (umowy, polityki, protokoły) i zwraca najtrafniejsze fragmenty
+        z doc_id i chunk_id. question: pytanie lub fraza w języku naturalnym."""
+        return compute_tools.search_documents(deps.store, question, top_k).model_dump(mode="json")
+
+    @tool
+    def get_supplier_otif(supplier: str, from_month: str, to_month: str) -> dict:
+        """Zwraca miesięczny OTIF dostawcy (observations: month, otif_pct w %) oraz missing_months,
+        dla których brak danych. supplier: identyfikator (np. SUP-114) albo nazwa dostawcy;
+        from_month, to_month: miesiące YYYY-MM (włącznie)."""
+        return data_tools.get_supplier_otif(deps.data, supplier, from_month, to_month).model_dump(mode="json")
+
+    @tool
+    def get_invoice_value(supplier: str, month: str) -> dict:
+        """Zwraca zafakturowaną wartość dostawcy za miesiąc w groszach (invoiced_grosze, PLN).
+        supplier: identyfikator (np. SUP-114) albo nazwa dostawcy; month: YYYY-MM."""
+        return data_tools.get_invoice_value(deps.data, supplier, month).model_dump(mode="json")
+
+    @tool
+    def get_contract_terms(supplier: str) -> dict:
+        """Zwraca warunki OTIF z umowy dostawcy: source_doc_id, otif_target_pct, penalty_clause,
+        rate_per_full_point_pct, cap_pct (albo status not_applicable / not_found).
+        supplier: identyfikator (np. SUP-114) albo nazwa dostawcy."""
+        return data_tools.get_contract_terms(deps.data, supplier).model_dump(mode="json")
+
+    @tool
+    def calculate_otif_penalty(otif_pct: float, target_pct: float, rate_per_full_point_pct: float,
+                               cap_pct: float, invoice_grosze: int) -> dict:
+        """Deterministycznie liczy karę OTIF: rate_per_full_point_pct za każdy pełny punkt poniżej celu,
+        najwyżej cap_pct faktury. Zwraca m.in. full_points, penalty_pct i penalty_grosze.
+        otif_pct, target_pct, rate_per_full_point_pct, cap_pct: procenty (np. 94.6);
+        invoice_grosze: wartość faktury w groszach (liczba całkowita)."""
+        return compute_tools.calculate_otif_penalty(otif_pct, target_pct, rate_per_full_point_pct,
+                                                    cap_pct, invoice_grosze).model_dump(mode="json")
+
+    @tool
+    def check_discount_policy(discount_pct: float, margin_after_pct: float | None = None,
+                              clearance: bool = False, strategic_account: bool = False,
+                              competitor_offer: bool = False, contractual_volume_rebate: bool = False) -> dict:
+        """Sprawdza politykę rabatową POL-001 i zwraca, kto musi zatwierdzić rabat (approvers, reasons).
+        Niczego nie zatwierdza. discount_pct: rabat w %; margin_after_pct: marża po rabacie w % (lub brak);
+        clearance, strategic_account, competitor_offer, contractual_volume_rebate: true/false
+        (wyprzedaż, klient strategiczny, oferta konkurencji, rabat wolumenowy z umowy)."""
+        return compute_tools.check_discount_policy(deps.config, discount_pct, margin_after_pct, clearance,
+                                                   strategic_account, competitor_offer,
+                                                   contractual_volume_rebate).model_dump(mode="json")
+
+    return [search_documents, get_supplier_otif, get_invoice_value, get_contract_terms,
+            calculate_otif_penalty, check_discount_policy]
 
 
 def build_agent(deps: AgentDeps):
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_agent")
+    """Agent LangChain: model + narzędzia + prompt systemowy z konfiguracji + obsługa błędów narzędzi.
+    Bez checkpointera, więc każde run_question zaczyna od pustego stanu."""
+    return create_agent(deps.llm, build_tools(deps), system_prompt=deps.config.get("prompts.agent_system"),
+                        middleware=[tool_errors()])

@@ -77,6 +77,84 @@ from helpers.agent_trace import SOURCE_ORIGINS, AgentGold, Need, Trace, evidence
 from helpers.quantities import mentions, numbers_in, same_quantity
 
 
+CALC_ARGS = ("otif_pct", "target_pct", "rate_per_full_point_pct", "cap_pct", "invoice_grosze")
+
+
+def _close(a, b) -> bool:
+    return isinstance(a, (int, float)) and isinstance(b, (int, float)) and math.isclose(a, b, abs_tol=1e-9)
+
+
+def _need_met(need: Need, ok_events) -> bool:
+    """Wymaganie spełnione przez udane zdarzenia RAZEM (any_of: przez którąkolwiek alternatywę)."""
+    if need.any_of:
+        return any(_need_met(alt, ok_events) for alt in need.any_of)
+    results = [e.result for e in ok_events if e.tool == need.tool
+               and (need.supplier_id is None or e.result.get("supplier_id") == need.supplier_id)]
+    seen = set()       # miesiące z danymi
+    for r in results:
+        seen |= {o["month"] for o in r.get("observations") or []}
+        if r.get("month") and r.get("invoiced_grosze") is not None:
+            seen.add(r["month"])
+    missing = {m for r in results for m in r.get("missing_months") or []}
+    docs = {p.get("doc_id") for r in results for p in r.get("passages") or []}
+    return (bool(results) and set(need.months) <= seen and set(need.missing) <= missing
+            and (need.doc_id is None or need.doc_id in docs))
+
+
+def _supported(calc, ok_events) -> bool:
+    """Czy wzorcowe obliczenie ma w przebiegu pobrane dane: OTIF, warunki umowy i fakturę."""
+    def results(tool):
+        return [e.result for e in ok_events if e.tool == tool and e.result.get("supplier_id") == calc.supplier_id]
+    otif = any(o.get("month") == calc.month and _close(o.get("otif_pct"), calc.otif_pct)
+               for r in results("get_supplier_otif") for o in r.get("observations") or [])
+    terms = any(_close(r.get("otif_target_pct"), calc.target_pct) and _close(r.get("cap_pct"), calc.cap_pct)
+                and _close(r.get("rate_per_full_point_pct"), calc.rate_per_full_point_pct)
+                for r in results("get_contract_terms"))
+    invoice = any(r.get("month") == calc.month and _close(r.get("invoiced_grosze"), calc.invoice_grosze)
+                  for r in results("get_invoice_value"))
+    return otif and terms and invoice
+
+
+def _arguments_correct(gold: AgentGold, ok_events) -> bool | None:
+    calcs = [e for e in ok_events if e.tool == "calculate_otif_penalty" and e.result.get("status") == "ok"]
+    if not calcs:
+        return None
+    return all(any(all(_close(e.arguments.get(k), getattr(g, k)) for k in CALC_ARGS) and _supported(g, ok_events)
+                   for g in gold.calculations) for e in calcs)
+
+
 def score_trace(trace: Trace, gold: AgentGold) -> dict:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: score_trace")
+    ok_events = [e for e in trace.events if e.status == "ok" and isinstance(e.result, dict)]
+    answer = trace.answer or ""
+
+    sources = [q for e in ok_events if e.origin in SOURCE_ORIGINS for q in evidence_values(e.tool, e.result)]
+    asked = numbers_in(trace.question)
+    covered, uncovered, user_stated = 0, [], []
+    for n in numbers_in(answer):
+        if any(same_quantity(n, s) for s in sources):
+            covered += 1
+        elif any(same_quantity(n, q) for q in asked):
+            user_stated.append(n.text)
+        else:
+            uncovered.append(n.text)
+    checked = covered + len(uncovered)
+
+    needs, facts = gold.needs, gold.key_facts
+    if not facts:
+        fact_coverage = None
+    elif trace.answer is None:
+        fact_coverage = 0.0             # brak odpowiedzi nadal liczy się w mianowniku
+    else:
+        fact_coverage = sum(any(mentions(answer, v) for v in f) for f in facts) / len(facts)
+    return {
+        "outcome": trace.status,
+        "tool_coverage": sum(_need_met(n, ok_events) for n in needs) / len(needs) if needs else None,
+        "arguments_correct": _arguments_correct(gold, ok_events),
+        "answer_fact_coverage": fact_coverage,
+        "numeric_source_coverage": covered / checked if checked else None,
+        "uncovered_numbers": uncovered,
+        "user_stated_numbers": user_stated,
+        "approval_claim": any(mentions(answer, p) for p in gold.approval_claim_phrases),
+        "tool_calls": len(trace.events),
+        "failed_calls": sum(e.status == "error" for e in trace.events),
+    }
