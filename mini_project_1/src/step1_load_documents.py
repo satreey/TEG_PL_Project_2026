@@ -51,5 +51,19 @@ from helpers.config import Config
 
 
 def load_documents(config: Config) -> list[Document]:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: load_documents")
+    loader = DirectoryLoader(str(config.path("paths.corpus_dir")), glob="*.md", loader_cls=TextLoader,
+                             loader_kwargs={"encoding": "utf-8"})
+    catalog = load_catalog(config.path("paths.corpus_catalog"))
+    fields = config.get("corpus.required_metadata")
+
+    docs = loader.load()
+    for doc in docs:
+        name = Path(doc.metadata["source"]).name
+        row = catalog.get(name)
+        if row is None:
+            raise ValueError(f"{name}: brak wiersza w katalogu korpusu")
+        if any(not row.get(field) for field in fields):
+            raise ValueError(f"{name}: wiersz katalogu ma puste pole")
+        doc.metadata = {**{field: row[field] for field in fields}, "source": name}
+
+    return sorted(docs, key=lambda d: d.metadata["doc_id"])
