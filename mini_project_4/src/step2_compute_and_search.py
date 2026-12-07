@@ -76,19 +76,61 @@ from mini_project_1.src.step5_search import search
 from mini_project_3.src.step1_required_approvers import required_approvers
 
 
+def _number_error(name: str, value, low: float | None, high: float | None) -> str | None:
+    """Komunikat błędu albo None. Bez powtarzania wartości: 101 i 101.0 dają ten sam komunikat."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return f"{name} musi być skończoną liczbą"
+    if (low is not None and value < low) or (high is not None and value > high):
+        return f"{name} musi być liczbą od {low} do {high}" if high is not None else f"{name} nie może być ujemne"
+    return None
+
+
 def calculate_otif_penalty(otif_pct: float, target_pct: float, rate_per_full_point_pct: float,
                            cap_pct: float, invoice_grosze: int) -> PenaltyCalculation:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: calculate_otif_penalty")
+    errors = [_number_error("otif_pct", otif_pct, 0, 100), _number_error("target_pct", target_pct, 0, 100),
+              _number_error("rate_per_full_point_pct", rate_per_full_point_pct, 0, None),
+              _number_error("cap_pct", cap_pct, 0, 100), _number_error("invoice_grosze", invoice_grosze, 0, None)]
+    if not errors[-1] and not float(invoice_grosze).is_integer():
+        errors[-1] = "invoice_grosze musi być całkowitą liczbą groszy"
+    if message := next((e for e in errors if e), None):
+        return PenaltyCalculation(status="invalid_request", message=message)
+
+    otif, target, rate, cap = (Decimal(str(x)) for x in (otif_pct, target_pct, rate_per_full_point_pct, cap_pct))
+    invoice = int(invoice_grosze)
+    shortfall = max(target - otif, Decimal(0))
+    full_points = int(shortfall)                      # część całkowita: 0,99 -> 0
+    uncapped = full_points * rate
+    pct = min(uncapped, cap)
+    return PenaltyCalculation(
+        status="ok", otif_pct=float(otif), target_pct=float(target), rate_per_full_point_pct=float(rate),
+        cap_pct=float(cap), invoice_grosze=invoice, shortfall_points=float(shortfall), full_points=full_points,
+        penalty_pct_uncapped=float(uncapped), penalty_pct=float(pct),
+        penalty_grosze=round_grosze(invoice * pct / 100))   # jedno zaokrąglenie, na końcu
 
 
 def check_discount_policy(config: Config, discount_pct: float, margin_after_pct: float | None = None,
                           clearance: bool = False, strategic_account: bool = False,
                           competitor_offer: bool = False, contractual_volume_rebate: bool = False) -> PolicyCheck:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: check_discount_policy")
+    if contractual_volume_rebate:
+        return PolicyCheck(status="out_of_scope", message=(
+            "rabat wolumenowy z umowy z klientem nie podlega tej polityce: według POL-001 przechodzi przez "
+            "proces warunków kredytowych i handlowych"))
+    try:
+        request = DiscountRequest(discount_pct=discount_pct, margin_after_pct=margin_after_pct, clearance=clearance,
+                                  strategic_account=strategic_account, competitor_offer=competitor_offer)
+        decision = required_approvers(request, config)
+    except ValueError as error:                       # także ValidationError z pydantic
+        return PolicyCheck(status="invalid_request", message=str(error))
+    return PolicyCheck(status="ok", approvers=decision.approvers, reasons=decision.reasons,
+                       version=decision.version, margin_checked=decision.margin_checked,
+                       partial=not decision.margin_checked)
 
 
 def search_documents(store, question: str, k: int) -> SearchResult:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: search_documents")
+    if not isinstance(question, str) or not question.strip():
+        return SearchResult(status="invalid_request", query=str(question or ""), message="pytanie nie może być puste")
+    passages = [Passage(doc_id=doc.metadata["doc_id"], chunk_id=doc.metadata["chunk_id"], text=doc.page_content)
+                for doc, _score in search(store, question, k)]
+    if not passages:
+        return SearchResult(status="no_results", query=question, message="nie znaleziono fragmentów")
+    return SearchResult(status="ok", query=question, passages=passages)
