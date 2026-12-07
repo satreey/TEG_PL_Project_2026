@@ -62,6 +62,30 @@ from helpers.records import Answer, ContextItem, RunRecord
 from mini_project_1.src.step5_search import search
 
 
+# Dokładne formy odwołania: opcjonalne [ ], id dokumentu i opcjonalny przyrostek chunku #ctxNNN.
+CITATION = re.compile(r"\[?\s*([A-Z]+-\d+)(?:#CTX\d+)?\s*\]?")
+
+
+def normalize_citations(citations: list[str]) -> list[str]:
+    """Sprowadza odwołania do samych id dokumentów, bez duplikatów, w kolejności."""
+    ids = []
+    for raw in citations:
+        cleaned = raw.strip().upper()
+        match = CITATION.fullmatch(cleaned)
+        ids.append(match.group(1) if match else cleaned)
+    return list(dict.fromkeys(ids))
+
+
 def answer_question(question: str, vector_store: VectorStore, llm: BaseChatModel, config: Config) -> RunRecord:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: answer_question")
+    chunks = [doc for doc, _score in search(vector_store, question, config.get("retrieval.top_k"))]
+    context = [ContextItem(doc_id=d.metadata["doc_id"], chunk_id=d.metadata["chunk_id"], text=d.page_content)
+               for d in chunks]
+    prompt = build_prompt(config.get("prompts.answer_system"), chunks, question)
+    try:
+        output = llm.with_structured_output(Answer).invoke(prompt)
+    except Exception as exc:  # model nie może wywrócić całego przebiegu
+        return RunRecord(question=question, context=context, error=f"{type(exc).__name__}: {exc}")
+    if not isinstance(output, Answer):
+        return RunRecord(question=question, context=context, error=f"model nie zwrócił Answer (otrzymano {type(output).__name__})")
+    output.citations = normalize_citations(output.citations)
+    return RunRecord(question=question, context=context, output=output)
