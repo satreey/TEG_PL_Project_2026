@@ -74,16 +74,54 @@ from helpers.company import (CompanyData, ContractTermsResult, InvoiceResult, Ot
                              is_month, month_range)
 
 
+def _unknown(supplier: str) -> str:
+    return f"nie znaleziono dostawcy {supplier!r}"
+
+
 def get_supplier_otif(data: CompanyData, supplier: str, from_month: str, to_month: str) -> OtifResult:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: get_supplier_otif")
+    requested = {"from": from_month, "to": to_month}
+    if not (is_month(from_month) and is_month(to_month)) or from_month > to_month:
+        return OtifResult(status="invalid_request", requested=requested,
+                          message="okres musi mieć postać YYYY-MM..YYYY-MM, z from_month <= to_month")
+    supplier_id = data.resolve_supplier(supplier)
+    if supplier_id is None:
+        return OtifResult(status="unknown_supplier", requested=requested, message=_unknown(supplier))
+
+    period = month_range(from_month, to_month)
+    observations = [OtifObservation(month=m, otif_pct=data.otif[(supplier_id, m)])
+                    for m in period if (supplier_id, m) in data.otif]
+    missing = [m for m in period if (supplier_id, m) not in data.otif]
+    return OtifResult(status="ok" if observations else "no_data", supplier_id=supplier_id,
+                      supplier=data.suppliers[supplier_id], requested=requested, observations=observations,
+                      missing_months=missing, complete=not missing,
+                      message=f"brak danych za {', '.join(missing)}" if missing else None)
 
 
 def get_invoice_value(data: CompanyData, supplier: str, month: str) -> InvoiceResult:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: get_invoice_value")
+    if not is_month(month):
+        return InvoiceResult(status="invalid_request", month=str(month), message="miesiąc musi mieć format YYYY-MM")
+    supplier_id = data.resolve_supplier(supplier)
+    if supplier_id is None:
+        return InvoiceResult(status="unknown_supplier", month=month, message=_unknown(supplier))
+
+    known = {"supplier_id": supplier_id, "supplier": data.suppliers[supplier_id], "month": month}
+    grosze = data.invoices.get((supplier_id, month))
+    if grosze is None:
+        return InvoiceResult(status="no_data", **known, message=f"brak faktury za {month}")
+    return InvoiceResult(status="ok", **known, invoiced_grosze=grosze)
 
 
 def get_contract_terms(data: CompanyData, supplier: str) -> ContractTermsResult:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: get_contract_terms")
+    supplier_id = data.resolve_supplier(supplier)
+    if supplier_id is not None:
+        known = {"supplier_id": supplier_id, "supplier": data.suppliers[supplier_id]}
+        terms = data.terms.get(supplier_id)
+        if terms is None:
+            return ContractTermsResult(status="not_applicable", **known,
+                                       message="w danych nie ma warunków OTIF z umowy tego dostawcy")
+        return ContractTermsResult(status="ok", **known, **terms, terms_version=data.terms_version)
+
+    entry = data.not_otif_contract(supplier)
+    if entry is not None:
+        return ContractTermsResult(status="not_applicable", source_doc_id=entry["source_doc_id"], message=entry["reason"])
+    return ContractTermsResult(status="unknown_supplier", message=_unknown(supplier))
