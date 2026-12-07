@@ -46,5 +46,18 @@ from helpers.config import Config
 
 
 def chunk_documents(docs: list[Document], config: Config) -> list[Document]:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: chunk_documents")
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=config.get("chunking.chunk_size"),
+        chunk_overlap=config.get("chunking.chunk_overlap"),
+        separators=config.get("chunking.separators"),
+    )
+    chunks = splitter.split_documents(docs)  # kopiuje metadane dokumentu do każdego chunku
+
+    next_index: dict[str, int] = {}  # następny numer chunku dla każdego doc_id
+    for chunk in chunks:
+        doc_id = chunk.metadata["doc_id"]
+        index = next_index.get(doc_id, 0)
+        chunk.metadata["chunk_index"] = index
+        chunk.metadata["chunk_id"] = f"{doc_id}#{index:03d}"
+        next_index[doc_id] = index + 1
+    return chunks

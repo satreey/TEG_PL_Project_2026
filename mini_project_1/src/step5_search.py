@@ -42,15 +42,19 @@ from langchain_core.vectorstores import InMemoryVectorStore
 
 
 def build_vector_store(chunks: list[Document], embeddings: Embeddings) -> InMemoryVectorStore:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_vector_store")
+    store = InMemoryVectorStore(embedding=embeddings)
+    store.add_documents(chunks, ids=[c.metadata["chunk_id"] for c in chunks])
+    return store
 
 
 def search(store: InMemoryVectorStore, question: str, k: int, doc_type: str | None = None) -> list[tuple[Document, float]]:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: search")
+    doc_filter = (lambda d: d.metadata["doc_type"] == doc_type) if doc_type else None
+    return store.similarity_search_with_score(question, k=k, filter=doc_filter)
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: cosine_similarity")
+    u, v = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    norm_u, norm_v = np.linalg.norm(u), np.linalg.norm(v)
+    if norm_u == 0 or norm_v == 0:
+        raise ValueError("cosine_similarity: wektor o długości zero")
+    return float(np.dot(u, v) / (norm_u * norm_v))

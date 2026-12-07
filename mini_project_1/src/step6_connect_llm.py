@@ -58,11 +58,33 @@ from langchain_core.language_models import BaseChatModel
 from helpers.config import Config, ConfigError, MissingConfigError
 
 
+PROVIDERS = ("openai", "openrouter", "ollama")
+
+
 def build_llm(config: Config) -> BaseChatModel:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_llm")
+    provider = config.get("llm.provider")
+    model = config.get("llm.model")
+    temperature = config.get("llm.temperature")
+    if provider not in PROVIDERS:
+        raise ConfigError(f"Nieznany dostawca llm.provider: {provider!r}. Dozwoleni: {', '.join(PROVIDERS)}.")
+
+    if provider == "ollama":
+        return init_chat_model(model, model_provider="ollama", temperature=temperature,
+                               base_url=config.get("llm.base_urls")["ollama"])
+
+    variable = config.get("llm.api_key_env")[provider]
+    api_key = os.environ.get(variable)
+    if not api_key:
+        raise MissingConfigError(f"Zmienna {variable} nie jest ustawiona. Dodaj ją do .env.")
+    # OpenRouter ma API zgodne z OpenAI: ta sama klasa, inny adres i klucz.
+    base_url = config.get("llm.base_urls")["openrouter"] if provider == "openrouter" else None
+    return init_chat_model(model, model_provider="openai", temperature=temperature,
+                           base_url=base_url, api_key=api_key)
 
 
 def measure_call(llm: BaseChatModel, prompt: str) -> dict:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: measure_call")
+    reply = llm.invoke(prompt)
+    usage = reply.usage_metadata
+    if not usage:
+        raise ValueError("Odpowiedź nie zawiera liczby tokenów (usage_metadata) – nie zgaduję jej.")
+    return {"answer": reply.content, "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"]}
