@@ -66,10 +66,72 @@ from langgraph.types import interrupt
 
 from helpers.text_pl import number
 from helpers.workflow import CopilotDeps, CopilotState
-from mini_project_3.src.step1_required_approvers import required_approvers  # jeśli któryś węzeł musi zdecydować ponownie
-from mini_project_3.src.step3_conversation_graph import conversation_nodes
+from mini_project_3.src.step3_conversation_graph import ROUTES, conversation_nodes, route_turn
+
+DECISIONS = ("approved", "rejected", "cancel")
+
+
+def done(text: str, status: str, **changes) -> dict:
+    """Zakończenie pauzy: odpowiedź AIMessage i status."""
+    return {"messages": [AIMessage(text)], "status": status, **changes}
+
+
+def is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def clarify(state: CopilotState) -> dict:
+    # przed interrupt() tylko bezpieczne operacje: węzeł uruchamia się ponownie przy wznowieniu
+    answer = interrupt({"type": "clarification", "field": "margin_after_pct",
+                        "question": "Jaka jest marża brutto po rabacie (w %)?"})
+    if answer == "cancel":
+        return done("Anulowano wniosek.", "cancelled")
+    if not is_number(answer):
+        return {}  # nieprawidłowa odpowiedź: status bez zmian, zapytaj ponownie
+    request = state["request"].model_copy(update={"margin_after_pct": float(answer)})  # brakująca informacja, nie zmiana
+    return {"request": request, "status": "pending_approval",
+            "messages": [HumanMessage(f"Marża po rabacie: {number(answer)}%")]}
+
+
+def approve(state: CopilotState) -> dict:
+    approvers, approvals = state["decision"].approvers, state.get("approvals") or {}
+    waiting = [role for role in approvers if role not in approvals]
+    if all(approvals.get(role) == "approved" for role in approvers):
+        return done("Już zatwierdzone przez: " + ", ".join(approvers) + ".", "approved")
+    role, request = waiting[0], state["request"]
+    answer = interrupt({"type": "approval", "role": role, "revision": request.revision,
+                        "approvers": approvers, "request": request.model_dump()})
+    if answer not in DECISIONS:
+        return {}  # nieprawidłowa odpowiedź: zapytaj tę samą rolę ponownie
+    if answer == "cancel":
+        return done("Anulowano wniosek.", "cancelled")
+    approvals = {**approvals, role: answer}
+    if answer == "rejected":
+        return done(f"Wniosek odrzucony ({role}).", "rejected", approvals=approvals)
+    if all(approvals.get(r) == "approved" for r in approvers):
+        return done("Zatwierdzone (symulacja): " + ", ".join(approvers) + ".", "approved", approvals=approvals)
+    return {"approvals": approvals}  # następna rola
+
+
+def after_update(state: CopilotState) -> str:
+    return {"error": "reply", "pending_clarification": "clarify"}.get(state["status"], "decide")
+
+
+def after_clarify(state: CopilotState) -> str:
+    return {"cancelled": END, "pending_clarification": "clarify"}.get(state["status"], "decide")
 
 
 def build_copilot_graph(deps: CopilotDeps, checkpointer):
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_copilot_graph")
+    graph = StateGraph(CopilotState)
+    for name, node in {**conversation_nodes(deps), "clarify": clarify, "approve": approve}.items():
+        graph.add_node(name, node)
+    graph.add_edge(START, "understand")
+    graph.add_conditional_edges("understand", route_turn, list(dict.fromkeys(ROUTES.values())))
+    graph.add_conditional_edges("update_request", after_update, ["reply", "clarify", "decide"])
+    graph.add_conditional_edges("clarify", after_clarify, ["clarify", "decide", END])
+    graph.add_conditional_edges("decide", lambda s: END if s["status"] == "error" else "approve", ["approve", END])
+    graph.add_conditional_edges("approve", lambda s: "approve" if s["status"] == "pending_approval" else END,
+                                ["approve", END])
+    for name in ("answer_documents", "answer_policy", "reply"):
+        graph.add_edge(name, END)
+    return graph.compile(checkpointer=checkpointer)

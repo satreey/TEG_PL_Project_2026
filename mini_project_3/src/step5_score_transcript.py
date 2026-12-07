@@ -46,6 +46,52 @@ NA KONIEC SPRAWDŹ KOD POLECENIEM
 """
 
 
+DIMENSIONS = ("route", "fields", "request", "approvers", "pauses", "status")
+
+
+def _same(a, b) -> bool:
+    """Liczby porównujemy z tolerancją 0,01; wszystko inne dokładnie."""
+    numbers = (int, float)
+    if isinstance(a, numbers) and isinstance(b, numbers) and not isinstance(a, bool) and not isinstance(b, bool):
+        return abs(a - b) < 0.01
+    return a == b
+
+
+def _fields_match(expected: dict, actual: dict | None) -> bool:
+    return actual is not None and all(_same(v, actual.get(k)) for k, v in expected.items())
+
+
+def _check(dim: str, want, entry: dict) -> bool:
+    turn = entry.get("turn") or {}
+    if dim == "route":
+        return turn.get("kind") == want
+    if dim == "fields":
+        return _fields_match(want, entry.get("turn"))
+    if dim == "request":
+        return _fields_match(want, entry.get("request"))
+    if dim == "approvers":
+        return list(entry.get("approvers") or []) == list(want)
+    if dim == "pauses":
+        return [list(p) for p in entry.get("pauses") or []] == [list(p) for p in want]
+    return entry.get("status") == want
+
+
 def score_transcript(turns: list[dict], gold: list[dict]) -> dict:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: score_transcript")
+    if len(turns) != len(gold):
+        raise ValueError(f"zapis rozmowy ma {len(turns)} tur, a wzorzec {len(gold)}")
+    score = {dim: [0, 0] for dim in DIMENSIONS}
+    details = []
+    for entry, expect in zip(turns, gold):
+        wrong = []
+        for dim in DIMENSIONS:
+            key = "kind" if dim == "route" else dim
+            if key not in expect:
+                continue
+            score[dim][1] += 1
+            if _check(dim, expect[key], entry):
+                score[dim][0] += 1
+            else:
+                wrong.append(dim)
+        details.append({"wrong": wrong})
+    errors = sum(e.get("status") == "error" or (e.get("turn") or {}).get("kind") == "error" for e in turns)
+    return {**score, "errors": errors, "details": details}
