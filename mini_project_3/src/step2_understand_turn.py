@@ -71,10 +71,25 @@ FLAGS = ("clearance", "strategic_account", "competitor_offer")
 
 
 def understand_turn(history: list[AnyMessage], message: str, llm: BaseChatModel, config: Config) -> Turn:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: understand_turn")
+    messages = [SystemMessage(config.get("prompts.understand_system")), *history, HumanMessage(message)]
+    try:
+        turn = llm.with_structured_output(Turn).invoke(messages)
+    except Exception:
+        turn = None
+    if not isinstance(turn, Turn):  # błąd modelu albo brak odpowiedzi
+        return Turn(kind="error", request_action="none", standalone=message)
+    return turn
 
 
 def update_request(current: DiscountRequest | None, turn: Turn) -> DiscountRequest | None:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: update_request")
+    if turn.kind != "approval_request":
+        return current
+    if turn.request_action == "none":
+        raise ValueError("Czy to nowy wniosek o rabat, czy zmiana obecnego?")
+    given = {field: getattr(turn, field) for field in FIELDS if getattr(turn, field) is not None}
+    if turn.request_action == "new" or current is None:
+        return DiscountRequest(revision=1, **{flag: False for flag in FLAGS}, **given)
+    changed = {field: value for field, value in given.items() if getattr(current, field) != value}
+    if not changed:
+        return current
+    return current.model_copy(update={**changed, "revision": current.revision + 1})
