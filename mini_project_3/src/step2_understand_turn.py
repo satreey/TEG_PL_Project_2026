@@ -88,7 +88,7 @@ def update_request(current: DiscountRequest | None, turn: Turn) -> DiscountReque
         raise ValueError("Czy to nowy wniosek o rabat, czy zmiana obecnego?")
     given = {field: getattr(turn, field) for field in FIELDS if getattr(turn, field) is not None}
     if turn.request_action == "new" or current is None:
-        return DiscountRequest(revision=1, **{flag: False for flag in FLAGS}, **given)
+        return DiscountRequest(revision=1, **{**{flag: False for flag in FLAGS}, **given})
     changed = {field: value for field, value in given.items() if getattr(current, field) != value}
     if not changed:
         return current
