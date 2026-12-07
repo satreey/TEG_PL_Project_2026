@@ -49,5 +49,14 @@ from helpers.assistant import agent_trace_envelope
 
 
 def answer_with_tools(deps: AgentDeps, tools: list):
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: answer_with_tools")
+    """Węzeł grafu z MP3: odpowiada agentem z MP4, który ma wyłącznie narzędzia MCP."""
+    agent = create_agent(deps.llm, tools, system_prompt=deps.config.get("prompts.agent_system"),
+                         middleware=[tool_errors()])       # zbudowany raz, nie w każdej turze
+
+    def node(state) -> dict:
+        trace = run_question(agent, state["turn"].standalone, Budget.from_config(deps.config))
+        text = trace.answer or f"Przepraszam, nie udało mi się odpowiedzieć: {trace.error}"
+        return {"messages": [AIMessage(text)], "status": "answered" if trace.status == "answered" else "error",
+                "error": trace.error, "record": agent_trace_envelope(trace)}
+
+    return node
