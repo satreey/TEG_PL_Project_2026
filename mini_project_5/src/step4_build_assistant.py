@@ -47,5 +47,8 @@ from mini_project_5.src.step3_answer_with_tools import answer_with_tools
 
 
 def build_assistant(llm, tools: list, config, checkpointer):
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: build_assistant")
+    """Graf copilota z MP3, w którym na pytania o dokumenty i dane odpowiada agent przez MCP (krok 3)."""
+    config = assistant_config(config)          # kopia z promptem rozumienia z MP5; oryginał bez zmian
+    copilot = build_copilot_graph(CopilotDeps(llm, store=None, config=config), checkpointer)
+    agent_node = answer_with_tools(AgentDeps(llm, store=None, data=None, config=config), tools)
+    return replace_node(copilot, "answer_documents", agent_node, checkpointer)
