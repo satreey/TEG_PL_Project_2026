@@ -42,6 +42,42 @@ NA KONIEC SPRAWDŹ KOD POLECENIEM
 """
 
 
+from copy import deepcopy
+
+_ABSENT = object()   # po tej stronie nie ma elementu (to coś innego niż null w JSON)
+
+
 def compare_call(direct, mcp) -> dict:
-    # TODO: twój kod – zobacz CEL, WYNIK i WYMAGANIA na początku pliku
-    raise NotImplementedError("TODO: compare_call")
+    differences = _diff(direct, mcp, "")
+    return {"same": not differences, "differences": differences}
+
+
+def _diff(direct, mcp, path: str) -> list[dict]:
+    """Różnice między dwiema wartościami JSON pod ścieżką `path`; słowniki i listy przechodzi rekurencyjnie."""
+    if direct is _ABSENT or mcp is _ABSENT:
+        return [_entry(path, "missing" if mcp is _ABSENT else "extra", direct, mcp)]
+    if isinstance(direct, dict) and isinstance(mcp, dict):
+        return _children(direct, mcp, lambda key: f"{path}.{key}" if path else str(key))
+    if isinstance(direct, list) and isinstance(mcp, list):
+        return _children(dict(enumerate(direct)), dict(enumerate(mcp)), lambda i: f"{path}[{i}]")
+    if type(direct) is type(mcp) and direct == mcp:      # typ JSON i wartość identyczne
+        return []
+    if path.endswith("_grosze") and (type(mcp) is not int or mcp * 100 == direct):   # bool to nie int
+        kind = "unit"
+    elif direct == mcp or str(direct) == str(mcp):       # 97 vs 97.0, True vs 1, "5" vs 5, None vs "None"
+        kind = "type"
+    else:
+        kind = "changed"
+    return [_entry(path, kind, direct, mcp)]
+
+
+def _children(direct: dict, mcp: dict, child_path) -> list[dict]:
+    """Porównuje elementy po kluczach: najpierw w kolejności direct, potem nadmiarowe z mcp."""
+    keys = list(direct) + [key for key in mcp if key not in direct]
+    return [d for key in keys for d in _diff(direct.get(key, _ABSENT), mcp.get(key, _ABSENT), child_path(key))]
+
+
+def _entry(path: str, kind: str, direct, mcp) -> dict:
+    """Jedna różnica; kopie wartości, żeby wynik nie dzielił obiektów z danymi wejściowymi."""
+    side = lambda value: None if value is _ABSENT else deepcopy(value)
+    return {"path": path, "kind": kind, "direct": side(direct), "mcp": side(mcp)}
